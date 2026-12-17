@@ -4,9 +4,11 @@
   SQLite inbox, automatic same-folder topic bindings, mechanical message/media
   records, voice/audio transcription, General text triggers and mentions elsewhere.
   Runs and archive writes serialize per workspace; backups verify a private origin.
-  See [workspace operations](../group-workspaces.md). Source and private workspace
-  configuration are prepared; live activation remains pending a guarded host-shell
-  restart. Live health still reports `cd97a05931f1470d6806cc1085e8f798b84c2bc7`.
+  See [workspace operations](../group-workspaces.md). User performed the guarded
+  restart; live health confirms `5fde2daf685e682f9b125ef949aef9bdd8165383`, deployed
+  at `2026-12-17T13:37:10Z`, with the bot started and system service active.
+  Workspace configuration is enabled; no incoming workspace receipts exist yet,
+  so live message/media acceptance is still pending.
   The service env now selects the repository Codex binary. Pending Telegram updates
   are retained on startup whenever a shared workspace is enabled.
 
