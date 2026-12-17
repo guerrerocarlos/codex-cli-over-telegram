@@ -1,5 +1,24 @@
 # Agent Decisions
 
+## 2026-12-17: Shared Workspace, Separate Topic Context
+
+Opt in through the General binding's `group-workspace.json`. Use stable numeric
+topic directories within one private repository, retaining distinct agent threads.
+General text invokes the agent; other topics require a mention or explicit command.
+Passive messages and media are mechanically archived without model invocations,
+apart from configured audio transcription. Preserve edit revisions and provenance.
+
+Persist incoming receipts before work and atomically finish receipts/create runs.
+Serialize archive and agent work per repository. Retry failures at most three times
+before manual retry. Verify private GitHub visibility before automatic pushes and
+commit only owned archive paths. Treat historical content as data; explicitly
+requested tasks alone authorize agent work. Enforce repository restriction for
+shared group runs. Keep human-maintained summaries outside the mechanical archive.
+
+Final assistant text archival is best-effort and audited on failure. Control
+commands deduplicate replay but are not a transactional execution outbox. Telegram
+deletions/history backfill and automatic retention policies are out of scope.
+
 ## 2026-11-24: Quiet Output and Explicit Session Lifetime
 
 Hide raw execution messages by default without stripping code from agent-to-human

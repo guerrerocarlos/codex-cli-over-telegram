@@ -4,7 +4,7 @@ import { nextCronRunAfter } from "./cron.js";
 import type { CodexBackend } from "./types.js";
 import { RunQueue } from "./runQueue.js";
 import { Storage } from "./storage.js";
-import { queueManagerTopicRun } from "./telegram.js";
+import { queueManagerTopicRun, recoverGroupWorkspaceMessages } from "./telegram.js";
 import { logger } from "./logger.js";
 
 const POLL_INTERVAL_MS = 60_000;
@@ -46,6 +46,7 @@ export class CronScheduler {
     }
     this.running = true;
     try {
+      recoverGroupWorkspaceMessages(this.input.bot, this.input.config, this.input.storage, this.input.codex, this.input.queue);
       const dueJobs = this.input.storage.listDueCronJobs(new Date().toISOString(), DUE_JOB_LIMIT);
       for (const job of dueJobs) {
         await this.queueCronJob(job.id);

@@ -45,6 +45,8 @@ import {
   type TelegramFileRef,
 } from "./telegramMedia.js";
 import { archiveJournalMedia, formatTelegramAudioArchiveResult, isJournalMedia, journalEntryUrl, loadJournalConfig, type JournalConfig } from "./journal.js";
+import { archiveWorkspaceMessage, archiveWorkspaceResponse, groupContextPrompt, loadGroupWorkspace,
+  workspacePrompt, workspaceQueueKey, type WorkspaceMessage } from "./groupWorkspace.js";
 
 export interface TopicRef {
   chatId: number;
@@ -190,6 +192,64 @@ export function createTelegramBot(
     await next();
   });
 
+  bot.use(async (ctx, next) => {
+    const general = ctx.chat && storage.getBinding(ctx.chat.id, 0);
+    const workspace = general && loadGroupWorkspace(general.repoPath, general.chatId);
+    if (workspace && general) {
+      const rawId = (ctx.message ?? ctx.editedMessage ?? ctx.callbackQuery?.message)?.message_thread_id ?? 0;
+      sharedTopicRefs.set(ctx, { chatId: general.chatId, messageThreadId: rawId === 1 ? 0 : rawId });
+    }
+    const message = ctx.message ?? ctx.editedMessage;
+    if (!workspace || !general || !message) return next();
+    if (ctx.from?.is_bot || !ctx.from) return;
+    const topicId = message.message_thread_id === 1 ? 0 : message.message_thread_id ?? 0;
+    const title = message.forum_topic_created?.name ?? message.forum_topic_edited?.name ?? null;
+    let binding = storage.getBinding(general.chatId, topicId);
+    if (binding && binding.repoPath !== general.repoPath) {
+      await reply(ctx, "This topic has a conflicting repository binding. Shared-workspace migration needs an explicit review.", config);
+      return;
+    }
+    if (!binding || title) {
+      binding = storage.upsertBinding({ chatId: general.chatId, messageThreadId: topicId,
+        topicName: title ?? (topicId === 0 ? "General" : `Topic ${topicId}`), repoPath: general.repoPath,
+        createdByUserId: ctx.from.id, sandboxMode: general.sandboxMode, modelProvider: general.modelProvider });
+    }
+    storage.updateBindingMentionOnly(binding.id, topicId !== 0);
+    const text = ("text" in message ? message.text : "caption" in message ? message.caption : "") ?? "";
+    const control = text.match(/^\/([\w]+)(?:@([\w]+))?(?:\s|$)/);
+    const payload: WorkspaceMessage = {
+      updateId: ctx.update.update_id, messageId: message.message_id, topicId, topicName: title,
+      date: message.date, edited: Boolean(ctx.editedMessage), authorId: ctx.from.id,
+      authorName: ctx.from.username ?? ctx.from.first_name ?? null,
+      replyToMessageId: message.reply_to_message?.message_id ?? null,
+      text, files: extractTelegramFileRefs(ctx), prompt: null,
+      service: message.forum_topic_created ? "topic_created" : message.forum_topic_edited ? "topic_edited"
+        : message.forum_topic_closed ? "topic_closed" : message.forum_topic_reopened ? "topic_reopened"
+        : !text && !extractTelegramFileRefs(ctx).length ? "service_message" : null,
+    };
+    const task = workspacePrompt(payload, bot.botInfo.username);
+    payload.prompt = task ? requesterAwareTaskPrompt(ctx, task) : null;
+    const inserted = storage.enqueueWorkspaceUpdate(general.chatId, payload.updateId, binding.id, JSON.stringify(payload));
+    recoverGroupWorkspaceMessages(bot, config, storage, codex, queue);
+    if (!inserted) return;
+    if (ctx.editedMessage || !control || ["ask", "queue"].includes(control[1]!)) return;
+    if (control[2] && control[2].toLowerCase() !== bot.botInfo.username.toLowerCase()) return;
+    if (control[1] === "workspace") {
+      if (/\sretry\s*$/i.test(text)) {
+        storage.retryWorkspaceUpdates(general.chatId);
+        recoverGroupWorkspaceMessages(bot, config, storage, codex, queue);
+      }
+      const status = storage.workspaceInboxStatus(general.chatId);
+      await reply(ctx, `Shared workspace: ${general.repoPath}\nGeneral: normal text. Other topics: mentions only.\nPending archive jobs: ${status.pending}; failed: ${status.failed}.\nUse /workspace retry to retry failed jobs.`, config);
+      return;
+    }
+    if (["bind", "unbind", "topic", "mention", "restrict", "commit", "push"].includes(control[1]!)) {
+      await reply(ctx, "This group uses one shared workspace with automatic topic routing and backups. Use /workspace for status; ask the agent explicitly for repository changes.", config);
+      return;
+    }
+    await next();
+  });
+
   bot.command("help", async (ctx) => {
     await reply(ctx, helpText(), config, sendQueue);
   });
@@ -271,6 +331,13 @@ export function createTelegramBot(
     }
 
     try {
+      const general = storage.getBinding(topic.chatId, 0);
+      if (general && loadGroupWorkspace(general.repoPath, general.chatId)) {
+        const result = await createSharedWorkspaceTopic(bot, storage, general, requestedFolder, ctx.from?.id ?? general.createdByUserId);
+        recoverGroupWorkspaceMessages(bot, config, storage, codex, queue);
+        await reply(ctx, `Created topic ${result.topicName} (#${result.messageThreadId}) in the shared workspace.`, config);
+        return;
+      }
       const repoPath = resolveNewWorkspacePath(requestedFolder, config.allowedRepoRoots);
       const topicName = topicNameForPath(repoPath);
       const directoryState = await ensureWorkspaceDirectory(repoPath);
@@ -1589,7 +1656,7 @@ export async function queueManagerTopicRun(input: QueueManagerTopicRunInput): Pr
     };
   }
 
-  const key = topicKey(binding.chatId, binding.messageThreadId);
+  const key = workspaceQueueKey(binding);
   const queuedBehind = queue.depth(key);
   let run = storage.createRun(binding.id, null, request.prompt);
   storage.audit({
@@ -2315,6 +2382,13 @@ export async function handleTelegramBridgeRequest(input: {
     }
 
     try {
+      const general = storage.getBinding(request.chatId, 0);
+      if (general && loadGroupWorkspace(general.repoPath, general.chatId)) {
+        const binding = await createSharedWorkspaceTopic(bot, storage, general, requestedFolder, general.createdByUserId);
+        recoverGroupWorkspaceMessages(bot, config, storage, codex, queue);
+        return { ok: true, message: "Created topic in the shared workspace.", topicId: binding.messageThreadId,
+          topicName: binding.topicName ?? requestedFolder, repoPath: binding.repoPath };
+      }
       const repoPath = resolveNewWorkspacePath(requestedFolder, config.allowedRepoRoots);
       const topicName = topicNameForPath(repoPath);
       const directoryState = await ensureWorkspaceDirectory(repoPath);
@@ -2731,7 +2805,7 @@ async function handlePrompt(
     }
   }
 
-  const key = topicKey(binding.chatId, binding.messageThreadId);
+  const key = workspaceQueueKey(binding);
   const queuedBehind = queue.depth(key);
   const planMode = options.planMode ?? binding.planMode;
   const promptText = requesterAwareTaskPrompt(ctx, taskText);
@@ -2753,6 +2827,63 @@ async function handlePrompt(
   });
 }
 
+async function createSharedWorkspaceTopic(bot: Bot, storage: Storage, general: TopicBinding, name: string, authorId: number): Promise<TopicBinding> {
+  if (!name.trim() || name.length > 128 || /[\r\n]/.test(name)) throw new Error("Topic name must be 1-128 characters on one line.");
+  const created = await bot.api.createForumTopic(general.chatId, name.trim());
+  const binding = storage.upsertBinding({ chatId: general.chatId, messageThreadId: created.message_thread_id,
+    topicName: name.trim(), repoPath: general.repoPath, createdByUserId: authorId,
+    sandboxMode: general.sandboxMode, modelProvider: general.modelProvider });
+  storage.updateBindingMentionOnly(binding.id, true);
+  // Negative inbox update IDs are reserved for bot-created topic receipts, not Telegram updates.
+  const receipt: WorkspaceMessage = { updateId: 0, messageId: created.message_thread_id,
+    topicId: created.message_thread_id, topicName: name.trim(), date: Math.floor(Date.now() / 1000),
+    edited: false, authorId, authorName: null, replyToMessageId: null, text: "",
+    files: [], prompt: null, service: "topic_created_by_bridge" };
+  storage.enqueueWorkspaceUpdate(general.chatId, -created.message_thread_id, binding.id, JSON.stringify(receipt));
+  return binding;
+}
+
+const workspaceJobs = new WeakMap<Storage, Set<number>>();
+const sharedTopicRefs = new WeakMap<Context, TopicRef>();
+
+export function recoverGroupWorkspaceMessages(
+  bot: Bot, config: AppConfig, storage: Storage, codex: CodexBackend, queue: RunQueue,
+): void {
+  let scheduled = workspaceJobs.get(storage);
+  if (!scheduled) { scheduled = new Set(); workspaceJobs.set(storage, scheduled); }
+  const pending = scheduled;
+  for (const row of storage.pendingWorkspaceUpdates()) {
+    if (pending.has(row.id)) continue;
+    const binding = storage.getBindingById(row.binding_id);
+    if (!binding) { storage.failWorkspaceUpdate(row.id); continue; }
+    pending.add(row.id);
+    queue.enqueue(`workspace:${path.resolve(binding.repoPath)}`, async () => {
+      try {
+        const workspace = loadGroupWorkspace(binding.repoPath, binding.chatId);
+        const message = JSON.parse(row.payload) as WorkspaceMessage;
+        if (!workspace || binding.chatId !== row.chat_id || message.topicId !== binding.messageThreadId ||
+            !config.allowedTelegramChatIds.has(binding.chatId) || !config.allowedTelegramUserIds.has(message.authorId)) {
+          throw new Error("Workspace intake no longer authorized.");
+        }
+        await archiveWorkspaceMessage({ repoPath: binding.repoPath, config: workspace, appConfig: config, message,
+          download: (ref) => saveTelegramFileToContext(bot, config, binding.repoPath, ref, message.messageId),
+          transcribe: (file) => transcribeStoredAudio(config, file) });
+        const run = storage.finishWorkspaceUpdate(row.id, message.prompt, message.messageId, binding.planMode);
+        if (run) {
+          const fresh = storage.getBindingById(binding.id);
+          if (fresh) await executeRun(bot, config, storage, codex, fresh, run, run.prompt);
+          else storage.failRun(run.id, "Shared workspace binding was removed.");
+        }
+      } catch {
+        storage.failWorkspaceUpdate(row.id);
+        storage.audit({ telegramUserId: null, chatId: binding.chatId, messageThreadId: binding.messageThreadId,
+          eventType: "workspace_archive_failed", details: { inboxId: row.id } });
+        logger.warn("workspace archive failed; use /workspace retry after repairing configuration or connectivity", { inboxId: row.id });
+      } finally { pending.delete(row.id); }
+    });
+  }
+}
+
 export async function resumeInterruptedRuns(
   bot: Bot,
   config: AppConfig,
@@ -2768,7 +2899,7 @@ export async function resumeInterruptedRuns(
       continue;
     }
 
-    const key = topicKey(binding.chatId, binding.messageThreadId);
+    const key = workspaceQueueKey(binding);
     queue.enqueue(key, async () => {
       const freshBinding = storage.getBindingById(run.bindingId);
       if (!freshBinding) {
@@ -2867,6 +2998,7 @@ async function executeRun(
   run: RunRecord,
   prompt: string,
 ): Promise<void> {
+  let sharedWorkspace = false;
   let lockAcquired = false;
   let finalMessage = "";
   let lastSentAgentMessage = "";
@@ -2893,6 +3025,11 @@ async function executeRun(
   };
 
   try {
+    sharedWorkspace = Boolean(loadGroupWorkspace(binding.repoPath, binding.chatId));
+    if (sharedWorkspace) {
+      binding = { ...binding, restrictedToRepo: true };
+      prompt = groupContextPrompt(binding, prompt);
+    }
     codexGeneratedImagesBeforeRun = await snapshotCodexGeneratedImages(runCodexThreadId);
     runStartedAtMs = Date.now();
     const sandboxMode = effectiveRunSandboxMode(config, binding);
@@ -3090,6 +3227,14 @@ async function executeRun(
       changedImagePaths.add(imagePath);
     }
     await sendGeneratedImages(bot, config, binding, run, changedImagePaths);
+    if (sharedWorkspace) {
+      try { await archiveWorkspaceResponse(binding, run.id, completionMessage); }
+      catch {
+        storage.audit({ telegramUserId: null, chatId: binding.chatId, messageThreadId: binding.messageThreadId,
+          eventType: "workspace_response_backup_failed", details: { runId: run.id } });
+        logger.warn("workspace response backup failed", { runId: run.id });
+      }
+    }
   } catch (error) {
     const message = errorMessage(error);
     storage.failRun(run.id, message);
@@ -3259,6 +3404,8 @@ function supportsTelegramRichDraft(binding: TopicBinding): boolean {
 }
 
 function getTopicRef(ctx: Context, config: AppConfig): TopicRef | null {
+  const sharedTopic = sharedTopicRefs.get(ctx);
+  if (sharedTopic) return sharedTopic;
   const chatId = ctx.chat?.id ?? ctx.callbackQuery?.message?.chat.id;
   if (!chatId) {
     return null;
@@ -4069,7 +4216,7 @@ function isWriteSandbox(sandboxMode: SandboxMode): boolean {
 }
 
 function extractTelegramFileRefs(ctx: Context): TelegramFileRef[] {
-  const message = ctx.message as TelegramMessageWithFiles | undefined;
+  const message = (ctx.message ?? ctx.editedMessage) as TelegramMessageWithFiles | undefined;
   if (!message) {
     return [];
   }
@@ -4530,10 +4677,6 @@ function formatUnixSeconds(value: unknown): string {
   return new Date(numberValue * 1000).toISOString();
 }
 
-function topicKey(chatId: number, messageThreadId: number): string {
-  return `${chatId}:${messageThreadId}`;
-}
-
 function helpText(): string {
   return [
     "Codex over Telegram commands:",
@@ -4560,6 +4703,7 @@ function helpText(): string {
     "/new - start a fresh agent thread with clean context",
     "/compact - compact this topic's Codex thread when using OpenAI",
     "/close - close the idle app-server connection, keeping conversation history",
+    "/workspace - shared-group archival status; /workspace retry retries failed jobs",
     "/dashboard - show all topic activity",
     "/topics - list all bound topics",
     "/todo - show open work items plus running, queued, and failed runs",
@@ -4608,6 +4752,7 @@ export function telegramCommandMenu(): Array<{ command: string; description: str
     { command: "topic", description: "Rename this Telegram topic" },
     { command: "new", description: "Start a fresh agent thread" },
     { command: "close", description: "Close idle Codex connection, keep history" },
+    { command: "workspace", description: "Shared workspace archive status or retry" },
     { command: "compact", description: "Compact OpenAI thread" },
     { command: "dashboard", description: "Show topic activity" },
     { command: "topics", description: "List managed topic bindings" },

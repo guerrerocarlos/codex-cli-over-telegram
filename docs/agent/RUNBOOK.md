@@ -1,5 +1,26 @@
 # Agent Runbook
 
+## Shared Group Workspaces
+
+Configuration, layout, privacy, retry and acceptance procedures are documented in
+[group workspaces](../group-workspaces.md). Run `npm run build` and
+`node --test tests/*.test.mjs` before publishing. `/workspace` reports incoming
+archive jobs; `/workspace retry` retries failed receipts. Final assistant response
+backup failures are audited separately and are not retried by that command.
+
+As of 2026-12-17, the service env already selects the repository Codex executable.
+Activate the shared-workspace release from a normal host shell after runs drain:
+
+```bash
+cd /home/gnu/codex-cli-over-telegram
+./scripts/codex-service.sh update
+curl --fail --silent http://127.0.0.1:8787/health
+```
+
+Check the deployed commit, not only service activity. Telegram sessions have
+`NoNewPrivs: 1`; do not bypass it. Group bots that are members can archive received
+messages but need Manage Topics administrator permission to create topics.
+
 ## Pinned CLI and Persistent Sessions
 
 `npm ci` installs repository-pinned Codex 0.172.0. `CODEX_BIN` defaults to the repository

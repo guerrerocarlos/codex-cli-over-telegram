@@ -1,5 +1,13 @@
 # Linked Repos
 
+## Shared Group Workspace Contract
+
+Private group repositories opt in through `group-workspace.json` at the existing
+General binding root. The bridge owns numeric topic metadata, raw message revisions,
+attachments and response snapshots. Workspace agents own prose summaries, project
+notes, objectives and decisions. Configuration and household records belong in the
+private workspace, never in this bridge repository. See [contract](../group-workspaces.md).
+
 ## LIFE Journal
 
 - Telegram chat: LIFE, `-1004361900873`

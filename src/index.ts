@@ -12,6 +12,7 @@ import { logger } from "./logger.js";
 import { CronScheduler } from "./cronScheduler.js";
 import { recoverJournalRepositories } from "./journal.js";
 import { createJournalIngestHandler } from "./journalIngest.js";
+import { loadGroupWorkspace } from "./groupWorkspace.js";
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -77,7 +78,7 @@ async function main(): Promise<void> {
   });
   cronScheduler.start();
   await bot.start({
-    drop_pending_updates: true,
+    drop_pending_updates: !storage.listBindings().some(binding => loadGroupWorkspace(binding.repoPath, binding.chatId)),
     onStart: (info) => {
       runtimeStatus.telegramBotStarted = true;
       logger.info("telegram bot started", { botUsername: info.username });

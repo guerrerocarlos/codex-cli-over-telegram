@@ -1,5 +1,15 @@
 # Agent State
 
+- 2026-12-17: implemented opt-in shared group workspaces with a durable incoming
+  SQLite inbox, automatic same-folder topic bindings, mechanical message/media
+  records, voice/audio transcription, General text triggers and mentions elsewhere.
+  Runs and archive writes serialize per workspace; backups verify a private origin.
+  See [workspace operations](../group-workspaces.md). Source and private workspace
+  configuration are prepared; live activation remains pending a guarded host-shell
+  restart. Live health still reports `cd97a05931f1470d6806cc1085e8f798b84c2bc7`.
+  The service env now selects the repository Codex binary. Pending Telegram updates
+  are retained on startup whenever a shared workspace is enabled.
+
 - 2026-11-24: implemented quiet execution output by default (`TELEGRAM_TOOL_OUTPUT=false`),
   retained per-topic OpenAI connections, `/close`, guarded `/new`, compaction reuse and
   connection cleanup. Pinned and installed repository CLI 0.172.0. All 30 regression

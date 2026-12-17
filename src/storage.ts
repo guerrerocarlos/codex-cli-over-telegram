@@ -1,4 +1,13 @@
 import Database from "better-sqlite3";
+
+export interface WorkspaceInboxRecord {
+  id: number;
+  chat_id: number;
+  update_id: number;
+  binding_id: number;
+  payload: string;
+  attempts: number;
+}
 import type {
   CronJobRecord,
   InterruptedRunRecord,
@@ -393,6 +402,17 @@ export class Storage {
 
   private migrate(): void {
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS workspace_inbox (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        chat_id INTEGER NOT NULL,
+        update_id INTEGER NOT NULL,
+        binding_id INTEGER NOT NULL,
+        payload TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        run_id INTEGER,
+        UNIQUE(chat_id, update_id)
+      );
       CREATE TABLE IF NOT EXISTS topic_bindings (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         chat_id INTEGER NOT NULL,
@@ -830,6 +850,44 @@ export class Storage {
       }),
       interruptedStatus: row.status as InterruptedRunRecord["interruptedStatus"],
     }));
+  }
+
+  enqueueWorkspaceUpdate(chatId: number, updateId: number, bindingId: number, payload: string): boolean {
+    return this.db.prepare(`INSERT OR IGNORE INTO workspace_inbox
+      (chat_id, update_id, binding_id, payload) VALUES (?, ?, ?, ?)`)
+      .run(chatId, updateId, bindingId, payload).changes > 0;
+  }
+
+  pendingWorkspaceUpdates(): WorkspaceInboxRecord[] {
+    return this.db.prepare(`SELECT * FROM workspace_inbox
+      WHERE status = 'pending' AND attempts < 3 ORDER BY id LIMIT 100`).all() as WorkspaceInboxRecord[];
+  }
+
+  failWorkspaceUpdate(id: number): void {
+    this.db.prepare("UPDATE workspace_inbox SET attempts = attempts + 1 WHERE id = ?").run(id);
+  }
+
+  workspaceInboxStatus(chatId: number): { pending: number; failed: number } {
+    return this.db.prepare(`SELECT
+      count(CASE WHEN attempts < 3 THEN 1 END) AS pending,
+      count(CASE WHEN attempts >= 3 THEN 1 END) AS failed
+      FROM workspace_inbox WHERE chat_id = ? AND status = 'pending'`).get(chatId) as { pending: number; failed: number };
+  }
+
+  retryWorkspaceUpdates(chatId: number): void {
+    this.db.prepare("UPDATE workspace_inbox SET attempts = 0 WHERE chat_id = ? AND status = 'pending'").run(chatId);
+  }
+
+  finishWorkspaceUpdate(id: number, prompt: string | null, messageId: number, planMode: boolean): RunRecord | null {
+    return this.db.transaction(() => {
+      const row = this.db.prepare("SELECT * FROM workspace_inbox WHERE id = ? AND status = 'pending'")
+        .get(id) as WorkspaceInboxRecord | undefined;
+      if (!row) return null;
+      const run = prompt ? this.createRun(row.binding_id, messageId, prompt, planMode) : null;
+      this.db.prepare("UPDATE workspace_inbox SET status = 'complete', run_id = ?, payload = '{}' WHERE id = ?")
+        .run(run?.id ?? null, id);
+      return run;
+    })();
   }
 
   upsertBinding(input: {
