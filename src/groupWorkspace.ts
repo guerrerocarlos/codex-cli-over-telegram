@@ -143,7 +143,7 @@ export async function archiveWorkspaceMessage(input: {
   repoPath: string; config: GroupWorkspaceConfig; appConfig: AppConfig; message: WorkspaceMessage;
   download: (ref: TelegramFileRef) => Promise<StoredContextFile>;
   transcribe: (file: StoredContextFile) => Promise<string>;
-}): Promise<void> {
+}): Promise<string[]> {
   const { repoPath: root, config, message } = input;
   for (const id of [message.topicId, message.messageId, message.updateId]) {
     if (!Number.isSafeInteger(id) || id < 0) throw new Error("Invalid workspace message identifier.");
@@ -218,6 +218,7 @@ export async function archiveWorkspaceMessage(input: {
     if (item.path) ownedPaths.push(item.path);
   }
   await backup(root, config, ownedPaths);
+  return media.flatMap(item => item.transcript ? [item.transcript] : []);
 }
 
 export async function archiveWorkspaceResponse(binding: TopicBinding, runId: number, text: string): Promise<void> {

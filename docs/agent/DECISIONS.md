@@ -1,5 +1,14 @@
 # Agent Decisions
 
+## 2026-12-17: Visible Mechanical Voice Intake
+
+Shared-workspace voice/audio intake posts status and transcript replies without
+starting an agent. Use 👀 while queued/processing and ✔️ only after archive/backup
+succeeds. Persist reply IDs to edit instead of reposting, split long plain text,
+and leave failed delivery pending for the existing bounded retry path. Status
+replies use the exact requested emoji without depending on allowed chat reactions.
+Do not backfill completed historical receipts or change ordinary/Journal routing.
+
 ## 2026-12-17: Shared Workspace, Separate Topic Context
 
 Opt in through the General binding's `group-workspace.json`. Use stable numeric

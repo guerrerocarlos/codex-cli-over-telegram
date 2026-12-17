@@ -402,6 +402,12 @@ export class Storage {
 
   private migrate(): void {
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS workspace_feedback (
+        chat_id INTEGER NOT NULL,
+        update_id INTEGER NOT NULL,
+        message_ids TEXT NOT NULL DEFAULT '[]',
+        PRIMARY KEY(chat_id, update_id)
+      );
       CREATE TABLE IF NOT EXISTS workspace_inbox (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         chat_id INTEGER NOT NULL,
@@ -856,6 +862,18 @@ export class Storage {
     return this.db.prepare(`INSERT OR IGNORE INTO workspace_inbox
       (chat_id, update_id, binding_id, payload) VALUES (?, ?, ?, ?)`)
       .run(chatId, updateId, bindingId, payload).changes > 0;
+  }
+
+  workspaceFeedbackIds(chatId: number, updateId: number): number[] {
+    const row = this.db.prepare('SELECT message_ids FROM workspace_feedback WHERE chat_id = ? AND update_id = ?')
+      .get(chatId, updateId) as { message_ids: string } | undefined;
+    return row ? JSON.parse(row.message_ids) as number[] : [];
+  }
+
+  saveWorkspaceFeedbackIds(chatId: number, updateId: number, ids: number[]): void {
+    this.db.prepare(`INSERT INTO workspace_feedback(chat_id, update_id, message_ids) VALUES (?, ?, ?)
+      ON CONFLICT(chat_id, update_id) DO UPDATE SET message_ids = excluded.message_ids`)
+      .run(chatId, updateId, JSON.stringify(ids));
   }
 
   pendingWorkspaceUpdates(): WorkspaceInboxRecord[] {

@@ -8,6 +8,7 @@ import { archiveWorkspaceMessage, loadGroupWorkspace, workspacePrompt, workspace
 import { Storage } from '../dist/storage.js';
 import { RunQueue } from '../dist/runQueue.js';
 import { createTelegramBot, recoverGroupWorkspaceMessages } from '../dist/telegram.js';
+import { updateWorkspaceFeedback, workspaceFeedbackParts } from '../dist/workspaceFeedback.js';
 
 const settings = { version: 1, enabled: true, chatId: -10, transcribeVoice: true,
   autoCommit: false, autoPush: false, privateRepository: 'owner/private' };
@@ -121,7 +122,7 @@ async function harness(t) {
     telegramSendIntervalMs:0,maxTelegramMessageChars:4000,maxParallelRuns:3,allowUnthreadedChats:true,
     defaultModelProvider:'openai',defaultSandboxMode:'read-only',maxTelegramFileBytes:1024 };
   storage.upsertBinding({chatId:-10,messageThreadId:0,topicName:'General',repoPath:root,createdByUserId:1,sandboxMode:'read-only',modelProvider:'openai'});
-  const calls=[], sent=[], apiCalls=[]; let active=0,maxActive=0;
+  const calls=[], sent=[], apiCalls=[], edits=[]; let active=0,maxActive=0;
   const backend = { async *run(request) {
     active++; maxActive=Math.max(maxActive,active); calls.push(request);
     try { yield {type:'started',threadId:`fake-${request.messageThreadId}`};
@@ -134,6 +135,7 @@ async function harness(t) {
     if(method==='getMe') return {ok:true,result:{id:9,is_bot:true,first_name:'Test',username:'TestBot'}};
     if(method==='createForumTopic') return {ok:true,result:{message_thread_id:77,name:payload.name,icon_color:1}};
     if(method==='sendMessage') sent.push(payload.text);
+    if(method==='editMessageText') edits.push(payload);
     return {ok:true,result:{message_id:99,date:0,chat:{id:-10,type:'supergroup'}}};
   });
   await bot.init(); let id=0;
@@ -148,7 +150,7 @@ async function harness(t) {
     assert.equal(queue.depth(`workspace:${root}`),0,'workspace queue must drain');
   };
   t.after(async()=>{await drain();storage.close();});
-  return {root,storage,config,bot,backend,queue,calls,sent,apiCalls,send,drain,maxActive:()=>maxActive};
+  return {root,storage,config,bot,backend,queue,calls,sent,apiCalls,edits,send,drain,maxActive:()=>maxActive};
 }
 
 test('group integration archives silently, invokes only authorized triggers and serializes topic runs', async(t)=>{
@@ -196,4 +198,57 @@ test('voice intake is durable on failure, retries are bounded, and no voice-only
   assert.equal(h.storage.workspaceInboxStatus(-10).failed,1);
   const raw=JSON.parse(readFileSync(path.join(h.root,'topics/50/messages/1/1.json')));
   assert.equal(raw.media[0].status,'failed');assert.equal(h.calls.length,0);
+  assert.match(h.sent[0], /👀/);
+  assert.ok(h.edits.some(edit => edit.text.startsWith('⚠️')));
+  assert.ok(h.edits.every(edit => !edit.text.startsWith('✔️')));
+});
+
+test('voice completion replies with cached transcription and does not invoke an agent', async(t)=>{
+  const h=await harness(t);
+  const raw=path.join(h.root,'fixture.ogg');writeFileSync(raw,'test');
+  const message={...baseMessage,messageId:1,updateId:1,topicName:null,text:'',files:[{
+    kind:'voice',fileId:'voice',fileUniqueId:'unique',originalName:null
+  }]};
+  await archiveWorkspaceMessage({...input(h.root,message),
+    download:async()=>({absolutePath:raw,relativePath:'fixture.ogg',kind:'voice',fileSize:4,originalName:null,mimeType:'audio/ogg'}),
+    transcribe:async()=>'We should organize the kitchen. <plain text>'});
+  const update=await h.send(undefined,50,{voice:{file_id:'voice',file_unique_id:'unique',duration:2}});
+  await h.drain();
+  assert.equal(h.calls.length,0);
+  assert.equal(h.sent.length,1);
+  assert.match(h.sent[0],/^👀/);
+  assert.match(h.edits.at(-1).text,/^✔️ Transcription\n\nWe should organize the kitchen. <plain text>$/);
+  assert.equal(h.edits.at(-1).parse_mode,undefined);
+  assert.equal(h.storage.workspaceInboxStatus(-10).pending,0);
+  await h.bot.handleUpdate(update); await h.drain();
+  assert.equal(h.sent.length,1);
+});
+
+test('transcript feedback chunks safely and reuses persisted messages after restart or partial delivery',async(t)=>{
+  const root=repo(t), db=path.join(root,'feedback.sqlite');
+  let storage=new Storage(db);
+  const message={...baseMessage,files:[{kind:'voice'}]};
+  const text='✔️ Transcription\n\n'+'🙂'.repeat(4000);
+  assert.equal(workspaceFeedbackParts(text).join(''),text);
+  assert.ok(workspaceFeedbackParts(text).every(part=>part.length<=3800));
+  const sends=[], edits=[];let fail=true;
+  const bot={api:{
+    async sendMessage(chatId,text,options){
+      if(sends.length===1&&fail)throw Error('offline');
+      sends.push({chatId,text,options});return {message_id:100+sends.length};
+    },
+    async editMessageText(chatId,id,text){edits.push({chatId,id,text});}
+  }};
+  await assert.rejects(updateWorkspaceFeedback(bot,storage,-10,message,text),/offline/);
+  storage.close();storage=new Storage(db);fail=false;
+  try {
+    await updateWorkspaceFeedback(bot,storage,-10,message,text);
+    assert.equal(sends.length,3);
+    assert.equal(edits[0].id,101);
+    assert.equal(sends[0].options.message_thread_id,50);
+    assert.equal(sends[0].options.reply_parameters.message_id,20);
+    assert.equal(sends[0].options.parse_mode,undefined);
+    await updateWorkspaceFeedback(bot,storage,-10,{...message,files:[{kind:'photo'}]},'ignored');
+    assert.equal(sends.length,3);
+  } finally {storage.close();}
 });

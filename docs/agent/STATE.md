@@ -1,5 +1,10 @@
 # Agent State
 
+- 2026-12-17: implemented automatic shared-workspace voice/audio transcript replies,
+  with 👀 receipt/processing status, ✔️ completion, and ⚠️ failure guidance.
+  Feedback IDs persist for retry/restart reuse. This follow-up requires a guarded
+  restart; the deployed shared-workspace version does not yet include it.
+
 - 2026-12-17: implemented opt-in shared group workspaces with a durable incoming
   SQLite inbox, automatic same-folder topic bindings, mechanical message/media
   records, voice/audio transcription, General text triggers and mentions elsewhere.

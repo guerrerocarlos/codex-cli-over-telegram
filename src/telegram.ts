@@ -47,6 +47,7 @@ import {
 import { archiveJournalMedia, formatTelegramAudioArchiveResult, isJournalMedia, journalEntryUrl, loadJournalConfig, type JournalConfig } from "./journal.js";
 import { archiveWorkspaceMessage, archiveWorkspaceResponse, groupContextPrompt, loadGroupWorkspace,
   workspacePrompt, workspaceQueueKey, type WorkspaceMessage } from "./groupWorkspace.js";
+import { updateWorkspaceFeedback } from "./workspaceFeedback.js";
 
 export interface TopicRef {
   chatId: number;
@@ -230,6 +231,10 @@ export function createTelegramBot(
     const task = workspacePrompt(payload, bot.botInfo.username);
     payload.prompt = task ? requesterAwareTaskPrompt(ctx, task) : null;
     const inserted = storage.enqueueWorkspaceUpdate(general.chatId, payload.updateId, binding.id, JSON.stringify(payload));
+    if (inserted) {
+      try { await updateWorkspaceFeedback(bot, storage, general.chatId, payload, "👀 Received, queued for processing…"); }
+      catch { logger.warn("workspace receipt feedback failed", { updateId: payload.updateId }); }
+    }
     recoverGroupWorkspaceMessages(bot, config, storage, codex, queue);
     if (!inserted) return;
     if (ctx.editedMessage || !control || ["ask", "queue"].includes(control[1]!)) return;
@@ -2865,9 +2870,13 @@ export function recoverGroupWorkspaceMessages(
             !config.allowedTelegramChatIds.has(binding.chatId) || !config.allowedTelegramUserIds.has(message.authorId)) {
           throw new Error("Workspace intake no longer authorized.");
         }
-        await archiveWorkspaceMessage({ repoPath: binding.repoPath, config: workspace, appConfig: config, message,
+        try { await updateWorkspaceFeedback(bot, storage, binding.chatId, message, "👀 Processing…"); }
+        catch { logger.warn("workspace progress feedback failed", { inboxId: row.id }); }
+        const transcripts = await archiveWorkspaceMessage({ repoPath: binding.repoPath, config: workspace, appConfig: config, message,
           download: (ref) => saveTelegramFileToContext(bot, config, binding.repoPath, ref, message.messageId),
           transcribe: (file) => transcribeStoredAudio(config, file) });
+        await updateWorkspaceFeedback(bot, storage, binding.chatId, message,
+          transcripts.length ? `✔️ Transcription\n\n${transcripts.join("\n\n")}` : "✔️ Audio archived. Transcription is disabled for this workspace.");
         const run = storage.finishWorkspaceUpdate(row.id, message.prompt, message.messageId, binding.planMode);
         if (run) {
           const fresh = storage.getBindingById(binding.id);
@@ -2876,6 +2885,13 @@ export function recoverGroupWorkspaceMessages(
         }
       } catch {
         storage.failWorkspaceUpdate(row.id);
+        try {
+          const message = JSON.parse(row.payload) as WorkspaceMessage;
+          if (config.allowedTelegramChatIds.has(binding.chatId) && config.allowedTelegramUserIds.has(message.authorId)) {
+            await updateWorkspaceFeedback(bot, storage, binding.chatId, message,
+              "⚠️ Processing or transcript delivery failed. Automatic retries are limited to three attempts. Use /workspace for status and /workspace retry after fixing the issue.");
+          }
+        } catch { /* Keep the durable receipt pending even when Telegram is unavailable. */ }
         storage.audit({ telegramUserId: null, chatId: binding.chatId, messageThreadId: binding.messageThreadId,
           eventType: "workspace_archive_failed", details: { inboxId: row.id } });
         logger.warn("workspace archive failed; use /workspace retry after repairing configuration or connectivity", { inboxId: row.id });

@@ -2,6 +2,13 @@
 
 ## Shared Group Workspaces
 
+Voice/audio feedback acceptance: send a new voice message after deploying the
+feedback release. Expect a same-topic 👀 reply, then ✔️ plus the transcript after
+archive/backup succeeds, with no agent run. On failure expect ⚠️ and inspect
+`/workspace`; repair and retry with `/workspace retry`. SQLite `workspace_feedback`
+stores sent message IDs for retry/restart reuse. Previously completed receipts
+are not backfilled. Verify long transcripts continue in separate plain-text replies.
+
 Configuration, layout, privacy, retry and acceptance procedures are documented in
 [group workspaces](../group-workspaces.md). Run `npm run build` and
 `node --test tests/*.test.mjs` before publishing. `/workspace` reports incoming
