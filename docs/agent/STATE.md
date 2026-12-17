@@ -2,8 +2,12 @@
 
 - 2026-12-17: implemented automatic shared-workspace voice/audio transcript replies,
   with 👀 receipt/processing status, ✔️ completion, and ⚠️ failure guidance.
-  Feedback IDs persist for retry/restart reuse. This follow-up requires a guarded
-  restart; the deployed shared-workspace version does not yet include it.
+  Feedback IDs persist for retry/restart reuse. Live health confirms deployment
+  `acf90e4dcf78b714e83a77857d58c584037c5acd` at `2026-12-17T14:21:47Z`.
+  A voice receipt recovered automatically after one failed attempt: archived
+  transcript, completed delivery and matching private GitHub/local HEAD verified.
+  All seven current workspace receipts are complete. Initial failure cause is
+  unknown because the archive catch currently logs only a generic failure.
 
 - 2026-12-17: implemented opt-in shared group workspaces with a durable incoming
   SQLite inbox, automatic same-folder topic bindings, mechanical message/media
@@ -12,8 +16,8 @@
   See [workspace operations](../group-workspaces.md). User performed the guarded
   restart; live health confirms `5fde2daf685e682f9b125ef949aef9bdd8165383`, deployed
   at `2026-12-17T13:37:10Z`, with the bot started and system service active.
-  Workspace configuration is enabled; no incoming workspace receipts exist yet,
-  so live message/media acceptance is still pending.
+  Workspace configuration is enabled; subsequent live voice acceptance is recorded
+  in the feedback release entry above.
   The service env now selects the repository Codex binary. Pending Telegram updates
   are retained on startup whenever a shared workspace is enabled.
 
